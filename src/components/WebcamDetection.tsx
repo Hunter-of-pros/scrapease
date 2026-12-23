@@ -68,9 +68,13 @@ const ALL_CATEGORIES: WasteCategory[] = [
   'Cardboard',
   'Glass',
   'Organic',
-  'Mixed Material',
-  'Other/Unknown',
 ];
+
+const REMOVED_AI_CATEGORIES = new Set<string>(['Mixed Material', 'Other/Unknown', 'Other', 'Unknown']);
+
+function formatUserCategory(cat: WasteCategory): string {
+  return REMOVED_AI_CATEGORIES.has(cat) ? 'Unclassified' : cat.toUpperCase();
+}
 
 const CATEGORY_STYLE: Record<
   WasteCategory,
@@ -251,8 +255,10 @@ export function WebcamDetection() {
 
       const pct = Math.round(det.confidence * 100);
       const objName = det.object_name || det.raw_label;
-      const catUpper = det.category.toUpperCase();
-      const label = `[${objName}] – ${catUpper} – ${pct}%`;
+      const isRemoved = REMOVED_AI_CATEGORIES.has(det.category);
+      const label = isRemoved
+        ? `[${objName}] – ${pct}%`
+        : `[${objName}] – ${formatUserCategory(det.category)} – ${pct}%`;
 
       ctx.font = '600 12px ui-sans-serif, system-ui, sans-serif';
       const textWidth = ctx.measureText(label).width;
@@ -525,7 +531,7 @@ export function WebcamDetection() {
             Live Webcam Waste Material Detection
           </h1>
           <p className="text-sm text-slate-600 mt-1">
-            Continuously detects Plastic, Metal, E-waste, Paper, Cardboard, Glass, Organic, and Other/Unknown items.
+            Continuously detects Plastic, Metal, E-waste, Paper, Cardboard, Glass, and Organic items.
           </p>
         </div>
 
@@ -593,8 +599,8 @@ export function WebcamDetection() {
                 <>
                   No fine-tuned waste weights were found at{' '}
                   <code className="font-mono bg-amber-100 px-1 rounded">backend/models/best.pt</code>.
-                  Objects are localized with YOLO11m and classified per-crop using OpenCLIP; low-confidence or ambiguous items are marked{' '}
-                  <strong>Other/Unknown</strong> (&ldquo;Unable to confidently identify this material.&rdquo;).
+                  Objects are localized with YOLO11m and classified per-crop using OpenCLIP; low-confidence or ambiguous items are left unclassified
+                  (&ldquo;Unable to confidently identify this material.&rdquo;).
                 </>
               )}
             </p>
@@ -775,6 +781,7 @@ export function WebcamDetection() {
                   const style = CATEGORY_STYLE[d.category] || CATEGORY_STYLE['Other/Unknown'];
                   const pct = Math.round(d.confidence * 100);
                   const objName = d.object_name || d.raw_label;
+                  const isRemoved = REMOVED_AI_CATEGORIES.has(d.category);
                   return (
                     <div
                       key={`${d.track_id ?? idx}-${d.category}`}
@@ -782,14 +789,18 @@ export function WebcamDetection() {
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span className={`text-xs font-bold ${style.badgeText}`}>
-                          [{objName}] – {d.category.toUpperCase()} – {pct}%
+                          {isRemoved
+                            ? `[${objName}] – ${pct}%`
+                            : `[${objName}] – ${formatUserCategory(d.category)} – ${pct}%`}
                         </span>
                         {d.track_id !== undefined && (
                           <span className="text-[10px] font-mono text-slate-500">ID #{d.track_id}</span>
                         )}
                       </div>
-                      {d.message && (
-                        <div className="text-[11px] text-rose-800 font-medium">{d.message}</div>
+                      {(d.message || isRemoved) && (
+                        <div className="text-[11px] text-rose-800 font-medium">
+                          {d.message || 'Unable to confidently identify this material.'}
+                        </div>
                       )}
                     </div>
                   );

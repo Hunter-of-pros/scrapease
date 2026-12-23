@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { apiFetch, setMemoryToken } from '../lib/api.ts';
+import { isCustomerVisibleCategory, PLASTIC_DESCRIPTION } from '../shared/pricing.ts';
 import { signInHouseholdWithGoogle, signOutFirebaseClient } from '../lib/firebaseClient.ts';
 import type {
   Category,
@@ -82,7 +83,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const refreshBootstrap = useCallback(async () => {
     try {
       const data = await apiFetch<BootstrapData>('/api/public/bootstrap');
-      setBootstrap(data);
+      const normalizedCategories = (data.categories || [])
+        .filter(isCustomerVisibleCategory)
+        .map((c) =>
+          c.slug === 'plastic' ? { ...c, description: PLASTIC_DESCRIPTION } : c
+        );
+      setBootstrap({ ...data, categories: normalizedCategories });
     } catch (err) {
       console.error('Bootstrap fetch error:', err);
     }

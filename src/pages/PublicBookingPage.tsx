@@ -5,6 +5,13 @@ import { GoogleSignInButton } from './AuthPages.tsx';
 import { apiFetch, readImageFileAsDataUrl } from '../lib/api.ts';
 import { CategoryIcon, SkeletonRows, StatusText } from '../components/SharedUI.tsx';
 import { ScrapCameraDetector } from '../components/ScrapCameraDetector.tsx';
+import { CategoryBreakdownTable } from '../components/CategoryBreakdownTable.tsx';
+import {
+  calculateCategoryAmount,
+  calculateCategoryLineItems,
+  formatInr,
+  hasValidRate,
+} from '../shared/pricing.ts';
 import { formatISTDate, getBookingDateOptions, type SlotAvailability } from '../shared/scheduling.ts';
 import type { Pickup } from '../shared/types.ts';
 
@@ -84,23 +91,12 @@ export function PublicBookingPage() {
   const [error, setError] = useState<string | null>(null);
   const [confirmedPickup, setConfirmedPickup] = useState<Pickup | null>(null);
 
-  const selectedItems = useMemo(() => {
-    return categories
-      .filter((c) => Number(weights[c.id] || 0) > 0)
-      .map((c) => {
-        const w = Number(weights[c.id]);
-        return {
-          category_id: c.id,
-          category_name: c.name,
-          est_weight: w,
-          rate_per_kg: c.rate_per_kg,
-          amount: Math.round(w * c.rate_per_kg * 100) / 100,
-        };
-      });
-  }, [categories, weights]);
-
-  const estTotalWeight = selectedItems.reduce((s, i) => s + i.est_weight, 0);
-  const estTotalAmount = selectedItems.reduce((s, i) => s + i.amount, 0);
+  const {
+    items: selectedItems,
+    totalWeight: estTotalWeight,
+    grandTotal: estTotalAmount,
+    hasUnavailablePrice,
+  } = useMemo(() => calculateCategoryLineItems(categories, weights), [categories, weights]);
   const isAreaServiceable = Boolean(settings?.service_areas.find((a) => a.pincode === pincode && a.active));
 
   const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -178,6 +174,21 @@ export function PublicBookingPage() {
               </div>
             </div>
           </div>
+
+          {confirmedPickup.items && confirmedPickup.items.length > 0 && (
+            <CategoryBreakdownTable
+              items={confirmedPickup.items.map((it) => ({
+                category_id: it.category_id,
+                category_name: it.category_name,
+                unit: 'kg',
+                est_weight: it.est_weight,
+                rate_per_kg: it.rate_per_kg,
+                has_valid_rate: hasValidRate(it.rate_per_kg),
+                amount: hasValidRate(it.rate_per_kg) ? it.amount : null,
+              }))}
+              grandTotal={confirmedPickup.est_total_amount}
+            />
+          )}
 
           <div className="flex flex-wrap gap-3">
             <button
@@ -296,6 +307,8 @@ export function PublicBookingPage() {
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               {categories.map((cat) => {
                 const w = weights[cat.id] ?? 0;
+                const validRate = hasValidRate(cat.rate_per_kg);
+                const itemAmount = w > 0 ? calculateCategoryAmount(w, cat.rate_per_kg) : 0;
                 return (
                   <div
                     key={cat.id}
@@ -306,7 +319,9 @@ export function PublicBookingPage() {
                         <CategoryIcon name={cat.icon} className="w-5 h-5 text-emerald-700 shrink-0" />
                         <div>
                           <div className="text-sm font-semibold text-slate-900">{cat.name}</div>
-                          <div className="text-xs font-mono text-emerald-700">₹{cat.rate_per_kg}/{cat.unit}</div>
+                          <div className="text-xs font-mono text-emerald-700">
+                            {validRate ? `${formatInr(cat.rate_per_kg)}/${cat.unit}` : 'Price unavailable'}
+                          </div>
                         </div>
                       </div>
                       <div className="flex items-center gap-1.5">
@@ -320,17 +335,33 @@ export function PublicBookingPage() {
                           onChange={(e) => setWeights((prev) => ({ ...prev, [cat.id]: Math.max(0, Number(e.target.value) || 0) }))}
                           className="w-20 px-2.5 py-1.5 text-sm font-mono text-right border border-slate-300 rounded-lg bg-white"
                         />
-                        <span className="text-xs font-mono text-slate-500">kg</span>
+                        <span className="text-xs font-mono text-slate-500">{cat.unit}</span>
                       </div>
                     </div>
+                    <p className="text-xs text-slate-500 mt-2">{cat.description}</p>
+                    {w > 0 && (
+                      <div className="mt-2 pt-2 border-t border-slate-200/80 flex items-center justify-between text-xs font-mono">
+                        <span className="text-slate-600">{w} {cat.unit}</span>
+                        <span className="font-semibold text-emerald-700">
+                          {itemAmount !== null ? formatInr(itemAmount) : 'Price unavailable'}
+                        </span>
+                      </div>
+                    )}
                   </div>
                 );
               })}
             </div>
+            {selectedItems.length > 0 && (
+              <CategoryBreakdownTable
+                items={selectedItems}
+                grandTotal={estTotalAmount}
+                hasUnavailablePrice={hasUnavailablePrice}
+              />
+            )}
             <div className="pt-4 border-t border-slate-200 flex items-center justify-between">
               <div className="font-mono text-sm">
-                <span className="text-slate-500">Est. Payout: </span>
-                <strong className="text-lg text-emerald-700">₹{estTotalAmount.toLocaleString('en-IN')}</strong>
+                <span className="text-slate-500">Grand Total: </span>
+                <strong className="text-lg text-emerald-700">{formatInr(estTotalAmount)}</strong>
                 <span className="text-slate-500 ml-2">({estTotalWeight.toFixed(1)} kg)</span>
               </div>
               <button
@@ -509,6 +540,11 @@ export function PublicBookingPage() {
                 </div>
               </div>
             </div>
+            <CategoryBreakdownTable
+              items={selectedItems}
+              grandTotal={estTotalAmount}
+              hasUnavailablePrice={hasUnavailablePrice}
+            />
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Notes (Optional)</label>
               <textarea
@@ -546,7 +582,7 @@ export function PublicBookingPage() {
                 onClick={handleConfirm}
                 className="px-6 py-2.5 text-sm font-semibold text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 rounded-lg"
               >
-                {submitting ? 'Confirming...' : `Confirm Appointment (Est. ₹${estTotalAmount.toLocaleString('en-IN')})`}
+                {submitting ? 'Confirming...' : `Confirm Appointment (Grand Total ${formatInr(estTotalAmount)})`}
               </button>
             </div>
           </div>

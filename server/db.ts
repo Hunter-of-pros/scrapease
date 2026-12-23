@@ -307,6 +307,10 @@ export function seedInitialData(): void {
   const userCount = (db.prepare('SELECT COUNT(*) as c FROM users').get() as { c: number }).c;
   if (userCount > 0) {
     ensureAdminSecurityState();
+    db.prepare(`UPDATE categories SET description = ? WHERE slug = 'plastic'`).run(
+      'Only recyclable plastics are accepted. Non-recyclable plastic items are not accepted.'
+    );
+    db.prepare(`UPDATE categories SET is_active = 0 WHERE slug = 'mixed-other'`).run();
     return;
   }
 
@@ -410,13 +414,12 @@ export function seedInitialData(): void {
   // Categories
   const categoriesData = [
     { slug: 'paper-cardboard', name: 'Paper and Cardboard', icon: 'FileText', description: 'Newspapers, corrugated cartons, magazines, office paper, books', rate: 14, co2: 1.8 },
-    { slug: 'plastic', name: 'Plastic', icon: 'Package', description: 'Clean PET bottles, HDPE containers, milk pouches, rigid household plastics', rate: 18, co2: 1.5 },
+    { slug: 'plastic', name: 'Plastic', icon: 'Package', description: 'Only recyclable plastics are accepted. Non-recyclable plastic items are not accepted.', rate: 18, co2: 1.5 },
     { slug: 'metal', name: 'Metal', icon: 'Wrench', description: 'Iron rods, aluminium cans, copper wires, brass fittings, steel utensils', rate: 38, co2: 4.2 },
     { slug: 'e-waste', name: 'E-waste', icon: 'Cpu', description: 'Old laptops, monitors, keyboards, routers, chargers, small appliances', rate: 45, co2: 5.5 },
     { slug: 'glass', name: 'Glass', icon: 'GlassWater', description: 'Sorted unbroken clear and amber glass bottles and jars', rate: 6, co2: 0.3 },
     { slug: 'clothes-textiles', name: 'Clothes and Textiles', icon: 'Shirt', description: 'Clean dry cotton wear, linens, curtains, reusable fabric bundles', rate: 12, co2: 3.6 },
     { slug: 'batteries', name: 'Batteries', icon: 'BatteryCharging', description: 'Inverter lead-acid batteries, UPS batteries, laptop battery packs', rate: 65, co2: 4.8 },
-    { slug: 'mixed-other', name: 'Mixed / Other', icon: 'Layers', description: 'Assorted dry household recyclables awaiting digital scale sorting', rate: 10, co2: 1.1 },
   ];
 
   const insertCat = db.prepare(`

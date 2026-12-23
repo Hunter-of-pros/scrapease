@@ -14,6 +14,13 @@ import {
 import { useApp, getHomeRouteForRole } from '../context/AuthContext.tsx';
 import { apiFetch } from '../lib/api.ts';
 import { formatISTDateTime } from '../shared/scheduling.ts';
+import {
+  calculateCategoryAmount,
+  calculateCategoryLineItems,
+  formatInr,
+  hasValidRate,
+} from '../shared/pricing.ts';
+import { CategoryBreakdownTable } from '../components/CategoryBreakdownTable.tsx';
 import { CategoryIcon, ImageWithFallback } from '../components/SharedUI.tsx';
 import type { Category } from '../shared/types.ts';
 
@@ -33,20 +40,16 @@ export function ValueCalculatorWidget({ categories }: { categories: Category[] }
   });
 
   const summary = useMemo(() => {
-    let totalKg = 0;
-    let totalInr = 0;
+    const calc = calculateCategoryLineItems(categories, weights);
     let totalCo2 = 0;
     for (const c of categories) {
       const w = Number(weights[c.id] || 0);
       if (w > 0) {
-        totalKg += w;
-        totalInr += w * c.rate_per_kg;
         totalCo2 += w * c.co2_factor_per_kg;
       }
     }
     return {
-      totalKg: Math.round(totalKg * 10) / 10,
-      totalInr: Math.round(totalInr * 100) / 100,
+      ...calc,
       totalCo2: Math.round(totalCo2 * 10) / 10,
     };
   }, [categories, weights]);
@@ -78,45 +81,72 @@ export function ValueCalculatorWidget({ categories }: { categories: Category[] }
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 py-6">
         {categories.map((cat) => {
           const val = weights[cat.id] ?? 0;
+          const validRate = hasValidRate(cat.rate_per_kg);
+          const itemAmount = val > 0 ? calculateCategoryAmount(val, cat.rate_per_kg) : 0;
           return (
-            <div key={cat.id} className="border border-slate-200 rounded-lg p-3.5 bg-slate-50/50">
-              <div className="flex items-center justify-between gap-2 mb-2">
-                <span className="text-sm font-medium text-slate-900 truncate">{cat.name}</span>
-                <span className="text-xs font-mono font-semibold text-emerald-800 whitespace-nowrap">
-                  ₹{cat.rate_per_kg}/kg
-                </span>
+            <div key={cat.id} className="border border-slate-200 rounded-lg p-3.5 bg-slate-50/50 flex flex-col justify-between">
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <span className="text-sm font-medium text-slate-900 truncate">{cat.name}</span>
+                  <span className="text-xs font-mono font-semibold text-emerald-800 whitespace-nowrap">
+                    {validRate ? `${formatInr(cat.rate_per_kg)}/${cat.unit}` : 'Price unavailable'}
+                  </span>
+                </div>
+                {cat.slug === 'plastic' && (
+                  <p className="text-[11px] text-slate-600 mb-2 leading-snug">{cat.description}</p>
+                )}
               </div>
-              <div className="flex items-center gap-2">
-                <input
-                  type="number"
-                  min={0}
-                  max={500}
-                  step={0.5}
-                  value={val === 0 ? '' : val}
-                  placeholder="0"
-                  aria-label={`${cat.name} weight in kg`}
-                  onChange={(e) => {
-                    const num = Math.max(0, Number(e.target.value) || 0);
-                    setWeights((prev) => ({ ...prev, [cat.id]: num }));
-                  }}
-                  className="w-full px-3 py-1.5 text-sm font-mono bg-white border border-slate-300 rounded-md focus:outline-none focus:border-emerald-700"
-                />
-                <span className="text-xs font-mono text-slate-500">kg</span>
+              <div className="space-y-2 mt-1">
+                <div className="flex items-center gap-2">
+                  <input
+                    type="number"
+                    min={0}
+                    max={500}
+                    step={0.5}
+                    value={val === 0 ? '' : val}
+                    placeholder="0"
+                    aria-label={`${cat.name} weight in kg`}
+                    onChange={(e) => {
+                      const num = Math.max(0, Number(e.target.value) || 0);
+                      setWeights((prev) => ({ ...prev, [cat.id]: num }));
+                    }}
+                    className="w-full px-3 py-1.5 text-sm font-mono bg-white border border-slate-300 rounded-md focus:outline-none focus:border-emerald-700"
+                  />
+                  <span className="text-xs font-mono text-slate-500">{cat.unit}</span>
+                </div>
+                {val > 0 && (
+                  <div className="text-xs font-mono flex items-center justify-between pt-1 border-t border-slate-200/80">
+                    <span className="text-slate-500">Amount</span>
+                    <span className="font-semibold text-emerald-700">
+                      {itemAmount !== null ? formatInr(itemAmount) : 'Price unavailable'}
+                    </span>
+                  </div>
+                )}
               </div>
             </div>
           );
         })}
       </div>
 
+      {summary.items.length > 0 && (
+        <div className="pb-6">
+          <CategoryBreakdownTable
+            items={summary.items}
+            grandTotal={summary.grandTotal}
+            hasUnavailablePrice={summary.hasUnavailablePrice}
+          />
+        </div>
+      )}
+
       <div className="pt-5 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-6">
           <div>
             <div className="text-xs text-slate-500">Estimated Total Weight</div>
-            <div className="text-xl font-bold font-mono text-slate-900">{summary.totalKg} kg</div>
+            <div className="text-xl font-bold font-mono text-slate-900">{summary.totalWeight} kg</div>
           </div>
           <div>
-            <div className="text-xs text-slate-500">Estimated Payout</div>
-            <div className="text-2xl font-bold font-mono text-emerald-700">₹{summary.totalInr.toLocaleString('en-IN')}</div>
+            <div className="text-xs text-slate-500">Grand Total</div>
+            <div className="text-2xl font-bold font-mono text-emerald-700">{formatInr(summary.grandTotal)}</div>
           </div>
           <div>
             <div className="text-xs text-slate-500">Projected CO₂ Saved</div>
@@ -261,8 +291,14 @@ export function HomePage() {
                   <p className="text-xs text-slate-600 mt-1 leading-relaxed">{cat.description}</p>
                 </div>
                 <div className="mt-4 pt-3 border-t border-slate-100 flex items-baseline justify-between">
-                  <span className="text-2xl font-bold font-mono text-emerald-700">₹{cat.rate_per_kg}</span>
-                  <span className="text-xs font-mono text-slate-500">per {cat.unit}</span>
+                  {hasValidRate(cat.rate_per_kg) ? (
+                    <>
+                      <span className="text-2xl font-bold font-mono text-emerald-700">{formatInr(cat.rate_per_kg)}</span>
+                      <span className="text-xs font-mono text-slate-500">per {cat.unit}</span>
+                    </>
+                  ) : (
+                    <span className="text-sm font-mono text-slate-500">Price unavailable</span>
+                  )}
                 </div>
               </div>
             ))}
@@ -444,7 +480,7 @@ export function RateCardPage() {
                   <td className="py-4 px-5 text-slate-600">{cat.description}</td>
                   <td className="py-4 px-5 text-right font-mono text-slate-700">{cat.co2_factor_per_kg} kg</td>
                   <td className="py-4 px-5 text-right font-mono font-bold text-emerald-700">
-                    ₹{cat.rate_per_kg}/{cat.unit}
+                    {hasValidRate(cat.rate_per_kg) ? `${formatInr(cat.rate_per_kg)}/${cat.unit}` : 'Price unavailable'}
                   </td>
                 </tr>
               ))}

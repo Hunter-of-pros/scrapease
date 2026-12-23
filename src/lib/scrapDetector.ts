@@ -23,7 +23,6 @@ const DEFAULT_WEIGHT_BY_SLUG: Record<string, number> = {
   glass: 1.5,
   'clothes-textiles': 2.0,
   batteries: 1.0,
-  'mixed-other': 1.0,
 };
 
 // Maps ImageNet / MobileNet labels to ScrapEase category slugs
@@ -285,15 +284,6 @@ export async function detectScrapOnDevice(
         labels: [primaryLabel],
       });
     }
-  }
-
-  // If nothing matched specific categories but predictions exist, offer Mixed / Other
-  if (grouped.size === 0 && predictions.length > 0 && bySlug.has('mixed-other')) {
-    const top = predictions[0];
-    grouped.set('mixed-other', {
-      confidence: Math.max(0.25, top.probability),
-      labels: [top.className.split(',')[0].trim()],
-    });
   }
 
   const detections: ScrapDetection[] = Array.from(grouped.entries())

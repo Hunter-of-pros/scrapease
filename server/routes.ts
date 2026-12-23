@@ -36,6 +36,7 @@ import {
   evaluateSlotAvailability,
   getNowIST,
 } from '../src/shared/scheduling.ts';
+import { calculateCategoryAmount } from '../src/shared/pricing.ts';
 import type { PickupStatus, UserRole } from '../src/shared/types.ts';
 
 export const apiRouter = express.Router();
@@ -399,12 +400,13 @@ apiRouter.post('/public/book', async (req, res) => {
       return;
     }
     const rate = Number(cat.rate_per_kg);
+    const amount = calculateCategoryAmount(estWeight, rate) ?? 0;
     validatedItems.push({
       category_id: catId,
       category_name: String(cat.name),
-      est_weight: Math.round(estWeight * 100) / 100,
+      est_weight: Math.round(estWeight * 1000) / 1000,
       rate_per_kg: rate,
-      amount: Math.round(estWeight * rate * 100) / 100,
+      amount,
     });
   }
 
@@ -1370,12 +1372,13 @@ apiRouter.post('/pickups', requireAuth, requireRole(['household', 'admin']), asy
       return;
     }
     const rate = Number(cat.rate_per_kg);
+    const amount = calculateCategoryAmount(estWeight, rate) ?? 0;
     validatedItems.push({
       category_id: catId,
       category_name: String(cat.name),
-      est_weight: Math.round(estWeight * 100) / 100,
+      est_weight: Math.round(estWeight * 1000) / 1000,
       rate_per_kg: rate,
-      amount: Math.round(estWeight * rate * 100) / 100,
+      amount,
     });
   }
 

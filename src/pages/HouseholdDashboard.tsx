@@ -23,6 +23,13 @@ import { apiFetch, readImageFileAsDataUrl } from '../lib/api.ts';
 import { downloadPickupReceiptPdf } from '../lib/pdf.ts';
 import { DashboardShell, type NavSectionItem } from '../components/Layout.tsx';
 import { ScrapCameraDetector } from '../components/ScrapCameraDetector.tsx';
+import { CategoryBreakdownTable } from '../components/CategoryBreakdownTable.tsx';
+import {
+  calculateCategoryAmount,
+  calculateCategoryLineItems,
+  formatInr,
+  hasValidRate,
+} from '../shared/pricing.ts';
 import {
   CategoryIcon,
   EmptyState,
@@ -412,23 +419,12 @@ function BookPickupWizard({
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
-  const selectedItems = useMemo(() => {
-    return categories
-      .filter((c) => Number(weights[c.id] || 0) > 0)
-      .map((c) => {
-        const w = Number(weights[c.id]);
-        return {
-          category_id: c.id,
-          category_name: c.name,
-          est_weight: w,
-          rate_per_kg: c.rate_per_kg,
-          amount: Math.round(w * c.rate_per_kg * 100) / 100,
-        };
-      });
-  }, [categories, weights]);
-
-  const estTotalWeight = selectedItems.reduce((s, i) => s + i.est_weight, 0);
-  const estTotalAmount = selectedItems.reduce((s, i) => s + i.amount, 0);
+  const {
+    items: selectedItems,
+    totalWeight: estTotalWeight,
+    grandTotal: estTotalAmount,
+    hasUnavailablePrice,
+  } = useMemo(() => calculateCategoryLineItems(categories, weights), [categories, weights]);
 
   const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []).slice(0, 4 - photos.length);
@@ -523,6 +519,8 @@ function BookPickupWizard({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               {categories.map((cat) => {
                 const w = weights[cat.id] ?? 0;
+                const validRate = hasValidRate(cat.rate_per_kg);
+                const itemAmount = w > 0 ? calculateCategoryAmount(w, cat.rate_per_kg) : 0;
                 return (
                   <div
                     key={cat.id}
@@ -535,7 +533,9 @@ function BookPickupWizard({
                         <CategoryIcon name={cat.icon} className="w-5 h-5 text-emerald-700 shrink-0" />
                         <div>
                           <div className="text-sm font-semibold text-slate-900">{cat.name}</div>
-                          <div className="text-xs font-mono text-emerald-700">₹{cat.rate_per_kg}/{cat.unit}</div>
+                          <div className="text-xs font-mono text-emerald-700">
+                            {validRate ? `${formatInr(cat.rate_per_kg)}/${cat.unit}` : 'Price unavailable'}
+                          </div>
                         </div>
                       </div>
                       <div className="flex items-center gap-1.5">
@@ -552,14 +552,30 @@ function BookPickupWizard({
                           }}
                           className="w-20 px-2.5 py-1.5 text-sm font-mono text-right border border-slate-300 rounded-lg bg-white"
                         />
-                        <span className="text-xs font-mono text-slate-500">kg</span>
+                        <span className="text-xs font-mono text-slate-500">{cat.unit}</span>
                       </div>
                     </div>
                     <p className="text-xs text-slate-500 mt-2">{cat.description}</p>
+                    {w > 0 && (
+                      <div className="mt-2 pt-2 border-t border-slate-200/80 flex items-center justify-between text-xs font-mono">
+                        <span className="text-slate-600">{w} {cat.unit}</span>
+                        <span className="font-semibold text-emerald-700">
+                          {itemAmount !== null ? formatInr(itemAmount) : 'Price unavailable'}
+                        </span>
+                      </div>
+                    )}
                   </div>
                 );
               })}
             </div>
+
+            {selectedItems.length > 0 && (
+              <CategoryBreakdownTable
+                items={selectedItems}
+                grandTotal={estTotalAmount}
+                hasUnavailablePrice={hasUnavailablePrice}
+              />
+            )}
 
             <div className="pt-4 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div className="flex items-center gap-6 font-mono">
@@ -568,8 +584,8 @@ function BookPickupWizard({
                   <span className="text-lg font-bold text-slate-900">{estTotalWeight.toFixed(1)} kg</span>
                 </div>
                 <div>
-                  <span className="text-xs text-slate-500 block">Estimated Payout</span>
-                  <span className="text-lg font-bold text-emerald-700">₹{estTotalAmount.toLocaleString('en-IN')}</span>
+                  <span className="text-xs text-slate-500 block">Grand Total</span>
+                  <span className="text-lg font-bold text-emerald-700">{formatInr(estTotalAmount)}</span>
                 </div>
               </div>
               <button
@@ -869,28 +885,11 @@ function BookPickupWizard({
               </div>
             </div>
 
-            <div className="border border-slate-200 rounded-xl overflow-hidden">
-              <table className="w-full text-sm text-left">
-                <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600">
-                  <tr>
-                    <th className="py-2.5 px-4">Category</th>
-                    <th className="py-2.5 px-4 text-right">Est. Weight</th>
-                    <th className="py-2.5 px-4 text-right">Rate</th>
-                    <th className="py-2.5 px-4 text-right">Est. Payout</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {selectedItems.map((it) => (
-                    <tr key={it.category_id}>
-                      <td className="py-2.5 px-4 font-medium text-slate-900">{it.category_name}</td>
-                      <td className="py-2.5 px-4 text-right font-mono">{it.est_weight} kg</td>
-                      <td className="py-2.5 px-4 text-right font-mono">₹{it.rate_per_kg}/kg</td>
-                      <td className="py-2.5 px-4 text-right font-mono font-semibold text-emerald-700">₹{it.amount}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <CategoryBreakdownTable
+              items={selectedItems}
+              grandTotal={estTotalAmount}
+              hasUnavailablePrice={hasUnavailablePrice}
+            />
 
             <div className="space-y-4">
               <div>
