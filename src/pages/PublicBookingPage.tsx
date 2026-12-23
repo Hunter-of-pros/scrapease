@@ -1,9 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowLeft, ArrowRight, CheckCircle2, Upload } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Camera, CheckCircle2, Upload } from 'lucide-react';
 import { useApp } from '../context/AuthContext.tsx';
 import { GoogleSignInButton } from './AuthPages.tsx';
 import { apiFetch, readImageFileAsDataUrl } from '../lib/api.ts';
 import { CategoryIcon, SkeletonRows, StatusText } from '../components/SharedUI.tsx';
+import { ScrapCameraDetector } from '../components/ScrapCameraDetector.tsx';
 import { formatISTDate, getBookingDateOptions, type SlotAvailability } from '../shared/scheduling.ts';
 import type { Pickup } from '../shared/types.ts';
 
@@ -78,6 +79,7 @@ export function PublicBookingPage() {
 
   const [notes, setNotes] = useState('');
   const [photos, setPhotos] = useState<string[]>([]);
+  const [scannerOpen, setScannerOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmedPickup, setConfirmedPickup] = useState<Pickup | null>(null);
@@ -277,9 +279,19 @@ export function PublicBookingPage() {
       <div className="bg-white border border-slate-200 rounded-xl p-6 sm:p-8">
         {step === 1 && (
           <div className="space-y-6">
-            <div>
-              <h2 className="text-lg font-bold text-slate-900">Step 1: Select Scrap Categories & Approx. Weights</h2>
-              <p className="text-sm text-slate-600 mt-1">Actual payout is calculated on a calibrated digital scale at pickup.</p>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h2 className="text-lg font-bold text-slate-900">Step 1: Select Scrap Categories & Approx. Weights</h2>
+                <p className="text-sm text-slate-600 mt-1">Actual payout is calculated on a calibrated digital scale at pickup.</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setScannerOpen(true)}
+                className="px-4 py-2.5 text-sm font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg inline-flex items-center gap-2 shrink-0 self-start sm:self-auto"
+              >
+                <Camera className="w-4 h-4 text-emerald-700" />
+                <span>Scan Scrap with Camera</span>
+              </button>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               {categories.map((cat) => {
@@ -540,6 +552,25 @@ export function PublicBookingPage() {
           </div>
         )}
       </div>
+
+      <ScrapCameraDetector
+        open={scannerOpen}
+        categories={categories}
+        onClose={() => setScannerOpen(false)}
+        onApply={(detectedWeights, capturedPhoto) => {
+          setWeights((prev) => {
+            const next = { ...prev };
+            for (const [catId, w] of Object.entries(detectedWeights)) {
+              const id = Number(catId);
+              next[id] = Math.max(next[id] || 0, w);
+            }
+            return next;
+          });
+          if (capturedPhoto) {
+            setPhotos((prev) => (prev.includes(capturedPhoto) ? prev : [...prev, capturedPhoto].slice(0, 4)));
+          }
+        }}
+      />
     </div>
   );
 }

@@ -10,3 +10,10 @@ data/
 *.db
 *.db-shm
 *.db-wal
+*.pt
+mobileclip_blt.ts
+backend/.venv/
+backend/datasets/
+backend/models/*.pt
+backend/training/runs/
+**/__pycache__/

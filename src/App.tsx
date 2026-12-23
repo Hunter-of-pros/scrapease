@@ -19,6 +19,7 @@ import { CollectorDashboard } from './pages/CollectorDashboard.tsx';
 import { RecyclerDashboard } from './pages/RecyclerDashboard.tsx';
 import { AdminDashboard } from './pages/AdminDashboard.tsx';
 import { PublicBookingPage } from './pages/PublicBookingPage.tsx';
+import { WebcamDetection } from './components/WebcamDetection.tsx';
 import type { UserRole } from './shared/types.ts';
 
 function RoleGuard({
@@ -139,6 +140,8 @@ function AppRoutes() {
     switch (path) {
       case '/book':
         return <PublicBookingPage />;
+      case '/webcam-detection':
+        return <WebcamDetection />;
       case '/how-it-works':
         return <HowItWorksPage />;
       case '/rate-card':

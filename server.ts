@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
+import http from 'node:http';
 import path from 'node:path';
 import fs from 'node:fs';
 import { createServer as createViteServer } from 'vite';
@@ -18,6 +19,34 @@ async function startServer() {
 
   const app = express();
   app.set('trust proxy', 1);
+
+  // Proxy /yolo-api/* to the Python FastAPI YOLO11 backend (default http://127.0.0.1:8000)
+  const yoloTarget = new URL(process.env.YOLO_BACKEND_URL || 'http://127.0.0.1:8000');
+  app.use('/yolo-api', (req, res) => {
+    const proxyReq = http.request(
+      {
+        hostname: yoloTarget.hostname,
+        port: Number(yoloTarget.port || 8000),
+        path: req.url,
+        method: req.method,
+        headers: {
+          ...req.headers,
+          host: yoloTarget.host,
+        },
+      },
+      (proxyRes) => {
+        res.writeHead(proxyRes.statusCode || 502, proxyRes.headers);
+        proxyRes.pipe(res, { end: true });
+      }
+    );
+    proxyReq.on('error', (err) => {
+      if (!res.headersSent) {
+        res.status(502).json({ error: `YOLO AI backend unavailable: ${err.message}` });
+      }
+    });
+    req.pipe(proxyReq, { end: true });
+  });
+
   app.use(express.json({ limit: '10mb' }));
   app.use('/api', verifyOriginOnCookieMutation);
   app.use('/api', apiRouter);

@@ -1,6 +1,7 @@
 import express from 'express';
 import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
+import { GoogleGenAI, Type } from '@google/genai';
 import { db, ensureAdminSecurityState } from './db.ts';
 import { verifyGoogleFirebaseIdToken } from './firebaseAuth.ts';
 import {
@@ -114,6 +115,113 @@ apiRouter.get('/public/bootstrap', (_req, res) => {
       serviceAreasCount: settings.service_areas.filter((a) => a.active).length,
     },
   });
+});
+
+apiRouter.post('/public/detect-scrap', async (req, res) => {
+  const validImage = validateDataImage(req.body?.image);
+  if (!validImage) {
+    res.status(400).json({ error: 'Valid PNG, JPEG, or WebP data URL (under 2MB) is required.' });
+    return;
+  }
+
+  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+    res.json({ provider: 'local-fallback', detections: [] });
+    return;
+  }
+
+  const categories = db
+    .prepare('SELECT id, slug, name, description, rate_per_kg FROM categories WHERE is_active = 1 ORDER BY id ASC')
+    .all() as Array<{ id: number; slug: string; name: string; description: string; rate_per_kg: number }>;
+
+  const match = validImage.match(/^data:(image\/(?:png|jpeg|jpg|webp));base64,(.+)$/);
+  if (!match) {
+    res.status(400).json({ error: 'Invalid image encoding.' });
+    return;
+  }
+  const mimeType = match[1] === 'image/jpg' ? 'image/jpeg' : match[1];
+  const base64Data = match[2];
+
+  const categoryCatalog = categories
+    .map((c) => `- slug: "${c.slug}", name: "${c.name}" (${c.description})`)
+    .join('\n');
+
+  try {
+    const ai = new GoogleGenAI({ apiKey });
+    const response = await ai.models.generateContent({
+      model: 'gemini-2.5-flash',
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            {
+              inlineData: {
+                mimeType,
+                data: base64Data,
+              },
+            },
+            {
+              text:
+                `Identify all recyclable scrap materials visible in this image and map each to one of these exact ScrapEase categories:\n${categoryCatalog}\n\n` +
+                `Return a JSON object with a "detections" array. Each item must have: "slug" (exact slug from the list above), "confidence" (0 to 1), "detected_items" (short comma-separated list of visible items like "PET bottles, plastic jug"), and "estimated_weight_kg" (reasonable household estimate in kg, minimum 0.5). Only include categories actually visible in the image.`,
+            },
+          ],
+        },
+      ],
+      config: {
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            detections: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  slug: { type: Type.STRING },
+                  confidence: { type: Type.NUMBER },
+                  detected_items: { type: Type.STRING },
+                  estimated_weight_kg: { type: Type.NUMBER },
+                },
+                required: ['slug', 'confidence', 'detected_items', 'estimated_weight_kg'],
+              },
+            },
+          },
+          required: ['detections'],
+        },
+      },
+    });
+
+    const parsed = JSON.parse(response.text || '{"detections":[]}') as {
+      detections?: Array<{
+        slug: string;
+        confidence: number;
+        detected_items: string;
+        estimated_weight_kg: number;
+      }>;
+    };
+
+    const bySlug = new Map(categories.map((c) => [c.slug, c]));
+    const detections = (parsed.detections || [])
+      .map((d) => {
+        const cat = bySlug.get(d.slug);
+        if (!cat) return null;
+        return {
+          category_id: cat.id,
+          slug: cat.slug,
+          category_name: cat.name,
+          confidence: Math.min(1, Math.max(0, Number(d.confidence) || 0.7)),
+          detected_items: String(d.detected_items || cat.name),
+          estimated_weight_kg: Math.max(0.5, Math.round((Number(d.estimated_weight_kg) || 1) * 2) / 2),
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+
+    res.json({ provider: 'gemini', detections });
+  } catch (err) {
+    console.warn('Gemini scrap detection failed, falling back to on-device model:', err);
+    res.json({ provider: 'local-fallback', detections: [] });
+  }
 });
 
 apiRouter.get('/public/slots', (req, res) => {

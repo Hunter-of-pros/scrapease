@@ -5,6 +5,7 @@ import {
   ArrowRight,
   Bell,
   Calendar,
+  Camera,
   CheckCircle2,
   Download,
   Home,
@@ -21,6 +22,7 @@ import { useApp } from '../context/AuthContext.tsx';
 import { apiFetch, readImageFileAsDataUrl } from '../lib/api.ts';
 import { downloadPickupReceiptPdf } from '../lib/pdf.ts';
 import { DashboardShell, type NavSectionItem } from '../components/Layout.tsx';
+import { ScrapCameraDetector } from '../components/ScrapCameraDetector.tsx';
 import {
   CategoryIcon,
   EmptyState,
@@ -406,6 +408,7 @@ function BookPickupWizard({
   // Step 4: Notes, Photos & Confirm
   const [notes, setNotes] = useState('');
   const [photos, setPhotos] = useState<string[]>([]);
+  const [scannerOpen, setScannerOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -502,9 +505,19 @@ function BookPickupWizard({
       <div className="bg-white border border-slate-200 rounded-xl p-6 sm:p-8">
         {step === 1 && (
           <div className="space-y-6">
-            <div>
-              <h2 className="text-lg font-bold text-slate-900">Step 1: Choose Scrap Categories & Approximate Weights</h2>
-              <p className="text-sm text-slate-600 mt-1">Final weights are confirmed on our collector’s digital scale.</p>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h2 className="text-lg font-bold text-slate-900">Step 1: Choose Scrap Categories & Approximate Weights</h2>
+                <p className="text-sm text-slate-600 mt-1">Final weights are confirmed on our collector’s digital scale.</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setScannerOpen(true)}
+                className="px-4 py-2.5 text-sm font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg inline-flex items-center gap-2 shrink-0 self-start sm:self-auto"
+              >
+                <Camera className="w-4 h-4 text-emerald-700" />
+                <span>Scan Scrap with Camera</span>
+              </button>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -940,6 +953,25 @@ function BookPickupWizard({
           </div>
         )}
       </div>
+
+      <ScrapCameraDetector
+        open={scannerOpen}
+        categories={categories}
+        onClose={() => setScannerOpen(false)}
+        onApply={(detectedWeights, capturedPhoto) => {
+          setWeights((prev) => {
+            const next = { ...prev };
+            for (const [catId, w] of Object.entries(detectedWeights)) {
+              const id = Number(catId);
+              next[id] = Math.max(next[id] || 0, w);
+            }
+            return next;
+          });
+          if (capturedPhoto) {
+            setPhotos((prev) => (prev.includes(capturedPhoto) ? prev : [...prev, capturedPhoto].slice(0, 4)));
+          }
+        }}
+      />
     </div>
   );
 }

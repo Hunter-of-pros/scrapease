@@ -15,6 +15,7 @@ export function PublicHeader() {
   const navItems = [
     { label: 'How It Works', to: '/how-it-works' },
     { label: 'Rate Card', to: '/rate-card' },
+    { label: 'AI Detector', to: '/webcam-detection' },
     { label: 'For Collectors', to: '/for-collectors' },
     { label: 'For Recyclers', to: '/for-recyclers' },
     user
