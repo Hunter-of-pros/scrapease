@@ -24,6 +24,7 @@ import { downloadPickupReceiptPdf } from '../lib/pdf.ts';
 import { DashboardShell, type NavSectionItem } from '../components/Layout.tsx';
 import { ScrapCameraDetector } from '../components/ScrapCameraDetector.tsx';
 import { CategoryBreakdownTable } from '../components/CategoryBreakdownTable.tsx';
+import { clearPickupDraft, loadPickupDraft, savePickupDraft } from '../lib/draftStorage.ts';
 import {
   calculateCategoryAmount,
   calculateCategoryLineItems,
@@ -76,14 +77,20 @@ export function HouseholdDashboard() {
   }, []);
 
   const loadAddresses = useCallback(async () => {
-    const data = await apiFetch<{ addresses: Address[] }>('/api/addresses');
-    setAddresses(data.addresses);
+    try {
+      const data = await apiFetch<{ addresses: Address[] }>('/api/addresses');
+      setAddresses(data.addresses);
+    } catch {
+      setAddresses([]);
+    }
   }, []);
 
   useEffect(() => {
-    loadPickups();
-    loadAddresses();
-  }, [loadPickups, loadAddresses]);
+    if (user?.id) {
+      loadPickups();
+      loadAddresses();
+    }
+  }, [user?.id, loadPickups, loadAddresses]);
 
   const pickupDetailMatch = path.match(/^\/dashboard\/pickups\/(\d+)$/);
 
@@ -322,10 +329,11 @@ function BookPickupWizard({
   const categories = bootstrap?.categories || [];
   const settings = bootstrap?.settings;
 
+  const initialDraft = useMemo(() => loadPickupDraft(), []);
   const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
 
   // Step 1: Items
-  const [weights, setWeights] = useState<Record<number, number>>({});
+  const [weights, setWeights] = useState<Record<number, number>>(() => initialDraft.weights || {});
 
   // Step 2: Address
   const defaultAddr = addresses.find((a) => a.is_default) || addresses[0];
@@ -413,11 +421,15 @@ function BookPickupWizard({
   }, [pickupDate, activePincode, activeAreaName, slotId]);
 
   // Step 4: Notes, Photos & Confirm
-  const [notes, setNotes] = useState('');
+  const [notes, setNotes] = useState(initialDraft.notes || '');
   const [photos, setPhotos] = useState<string[]>([]);
   const [scannerOpen, setScannerOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    savePickupDraft({ weights, notes });
+  }, [weights, notes]);
 
   const {
     items: selectedItems,
@@ -458,6 +470,7 @@ function BookPickupWizard({
         method: 'POST',
         body: JSON.stringify(body),
       });
+      clearPickupDraft();
       await onBooked(res.pickup);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Booking failed.');

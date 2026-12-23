@@ -6,6 +6,7 @@ import { apiFetch, readImageFileAsDataUrl } from '../lib/api.ts';
 import { CategoryIcon, SkeletonRows, StatusText } from '../components/SharedUI.tsx';
 import { ScrapCameraDetector } from '../components/ScrapCameraDetector.tsx';
 import { CategoryBreakdownTable } from '../components/CategoryBreakdownTable.tsx';
+import { clearPickupDraft, loadPickupDraft, savePickupDraft } from '../lib/draftStorage.ts';
 import {
   calculateCategoryAmount,
   calculateCategoryLineItems,
@@ -20,18 +21,19 @@ export function PublicBookingPage() {
   const categories = bootstrap?.categories || [];
   const settings = bootstrap?.settings;
 
+  const initialDraft = useMemo(() => loadPickupDraft(), []);
   const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
-  const [weights, setWeights] = useState<Record<number, number>>({});
+  const [weights, setWeights] = useState<Record<number, number>>(() => initialDraft.weights || {});
   const [googleLoading, setGoogleLoading] = useState(false);
 
   // Contact & Address
   const [name, setName] = useState(user?.name || '');
   const [email, setEmail] = useState(user?.email || '');
   const [phone, setPhone] = useState(user?.phone || '');
-  const [line1, setLine1] = useState('');
-  const [line2, setLine2] = useState('');
-  const [pincode, setPincode] = useState(settings?.service_areas[0]?.pincode || '560038');
-  const [area, setArea] = useState(settings?.service_areas[0]?.area || 'Indiranagar');
+  const [line1, setLine1] = useState(initialDraft.line1 || '');
+  const [line2, setLine2] = useState(initialDraft.line2 || '');
+  const [pincode, setPincode] = useState(initialDraft.pincode || settings?.service_areas[0]?.pincode || '560038');
+  const [area, setArea] = useState(initialDraft.area || settings?.service_areas[0]?.area || 'Indiranagar');
 
   useEffect(() => {
     if (user) {
@@ -84,12 +86,18 @@ export function PublicBookingPage() {
     };
   }, [pickupDate, pincode]);
 
-  const [notes, setNotes] = useState('');
+  const [notes, setNotes] = useState(initialDraft.notes || '');
   const [photos, setPhotos] = useState<string[]>([]);
   const [scannerOpen, setScannerOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmedPickup, setConfirmedPickup] = useState<Pickup | null>(null);
+
+  useEffect(() => {
+    if (!confirmedPickup) {
+      savePickupDraft({ weights, notes, line1, line2, pincode, area });
+    }
+  }, [weights, notes, line1, line2, pincode, area, confirmedPickup]);
 
   const {
     items: selectedItems,
@@ -135,6 +143,7 @@ export function PublicBookingPage() {
           photos,
         }),
       });
+      clearPickupDraft();
       setConfirmedPickup(res.pickup);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to book pickup.');

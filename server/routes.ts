@@ -6,12 +6,17 @@ import { db, ensureAdminSecurityState } from './db.ts';
 import { verifyGoogleFirebaseIdToken } from './firebaseAuth.ts';
 import {
   clearAuthCookie,
+  clearGuestClaimCookie,
+  extractGuestClaimToken,
   extractToken,
   requireAuth,
   requireRole,
   setAuthCookie,
+  setGuestClaimCookie,
   signAuthToken,
+  signGuestClaimToken,
   verifyAuthToken,
+  verifyGuestClaimToken,
   type AuthedRequest,
 } from './auth.ts';
 import {
@@ -425,23 +430,54 @@ apiRouter.post('/public/book', async (req, res) => {
   const nowIso = new Date().toISOString();
   const code = `SE-${getNowIST().year}-${Math.floor(1000 + Math.random() * 9000)}`;
 
+  // Check if caller is already authenticated
+  const callerToken = extractToken(req);
+  const callerDecoded = callerToken ? verifyAuthToken(callerToken) : null;
+  const authedCaller = callerDecoded
+    ? (db.prepare('SELECT id, role, status, is_guest FROM users WHERE id = ?').get(callerDecoded.userId) as
+        | { id: number; role: UserRole; status: string; is_guest: number }
+        | undefined)
+    : undefined;
+
+  if (!authedCaller || authedCaller.status === 'blocked' || authedCaller.is_guest === 1) {
+    const existingByEmail = db
+      .prepare('SELECT id, is_guest FROM users WHERE email = ?')
+      .get(email) as { id: number; is_guest: number } | undefined;
+    if (existingByEmail && existingByEmail.is_guest === 0) {
+      res.status(409).json({
+        error: 'An account with this email already exists. Please sign in so your pickup is saved to your account.',
+      });
+      return;
+    }
+  }
+
+  let bookedAsGuest = false;
+  let guestHouseholdId: number | null = null;
+
   const pickupId = db.transaction(() => {
-    let existingUser = db.prepare('SELECT id, phone FROM users WHERE email = ?').get(email) as
-      | { id: number; phone: string }
-      | undefined;
     let householdId: number;
-    if (existingUser) {
-      householdId = existingUser.id;
-      if (!existingUser.phone && phone) {
-        db.prepare(`UPDATE users SET phone = ?, updated_at = datetime('now') WHERE id = ?`).run(phone, householdId);
-      }
+    if (authedCaller && authedCaller.status === 'active' && authedCaller.is_guest === 0) {
+      householdId = authedCaller.id;
     } else {
-      const guestHash = bcrypt.hashSync(crypto.randomBytes(24).toString('hex'), 10);
-      householdId = Number(
-        db
-          .prepare(`INSERT INTO users (role, name, email, phone, password_hash, status) VALUES ('household', ?, ?, ?, ?, 'active')`)
-          .run(name, email, phone, guestHash).lastInsertRowid
-      );
+      const existingGuest = db
+        .prepare('SELECT id, phone, is_guest FROM users WHERE email = ?')
+        .get(email) as { id: number; phone: string; is_guest: number } | undefined;
+
+      if (existingGuest && existingGuest.is_guest === 1) {
+        householdId = existingGuest.id;
+        if (!existingGuest.phone && phone) {
+          db.prepare(`UPDATE users SET phone = ?, updated_at = datetime('now') WHERE id = ?`).run(phone, householdId);
+        }
+      } else {
+        const guestHash = bcrypt.hashSync(crypto.randomBytes(24).toString('hex'), 10);
+        householdId = Number(
+          db
+            .prepare(`INSERT INTO users (role, name, email, phone, password_hash, status, is_guest) VALUES ('household', ?, ?, ?, ?, 'active', 1)`)
+            .run(name, email, phone, guestHash).lastInsertRowid
+        );
+      }
+      bookedAsGuest = true;
+      guestHouseholdId = householdId;
     }
 
     const addressId = Number(
@@ -551,8 +587,15 @@ apiRouter.post('/public/book', async (req, res) => {
     notes,
   });
 
+  let guestClaimToken: string | undefined;
+  if (bookedAsGuest && guestHouseholdId !== null) {
+    guestClaimToken = signGuestClaimToken(guestHouseholdId, email);
+    setGuestClaimCookie(req, res, guestClaimToken);
+  }
+
   res.status(201).json({
     pickup: getPickupById(pickupId),
+    guest_claim_token: guestClaimToken,
     supabaseSynced: supaResult.synced,
     supabaseReason: supaResult.reason,
   });
@@ -561,6 +604,30 @@ apiRouter.post('/public/book', async (req, res) => {
 // ---------------------------------------------------------------------------
 // AUTH ROUTES
 // ---------------------------------------------------------------------------
+
+/**
+ * Safely migrates records from an unauthenticated guest shadow user (is_guest = 1)
+ * to an authenticated household account inside an existing transaction.
+ */
+function migrateGuestRecordsToUser(guestUserId: number, targetUserId: number): boolean {
+  if (!Number.isFinite(guestUserId) || !Number.isFinite(targetUserId) || guestUserId === targetUserId) {
+    return false;
+  }
+  const guestRow = db
+    .prepare('SELECT id, is_guest FROM users WHERE id = ?')
+    .get(guestUserId) as { id: number; is_guest: number } | undefined;
+  if (!guestRow || guestRow.is_guest !== 1) {
+    return false;
+  }
+
+  db.prepare('UPDATE pickups SET household_id = ? WHERE household_id = ?').run(targetUserId, guestUserId);
+  db.prepare('UPDATE addresses SET user_id = ? WHERE user_id = ?').run(targetUserId, guestUserId);
+  db.prepare('UPDATE notifications SET user_id = ? WHERE user_id = ?').run(targetUserId, guestUserId);
+  db.prepare('UPDATE reviews SET household_id = ? WHERE household_id = ?').run(targetUserId, guestUserId);
+  db.prepare('UPDATE audit_logs SET actor_id = ? WHERE actor_id = ?').run(targetUserId, guestUserId);
+  db.prepare('DELETE FROM users WHERE id = ? AND is_guest = 1').run(guestUserId);
+  return true;
+}
 
 apiRouter.post('/auth/register', (req, res) => {
   const roleRaw = String(req.body?.role || 'household').trim() as UserRole;
@@ -591,20 +658,45 @@ apiRouter.post('/auth/register', (req, res) => {
     return;
   }
 
-  const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(email);
+  const existing = db
+    .prepare('SELECT id, role, phone, is_guest FROM users WHERE email = ?')
+    .get(email) as { id: number; role: UserRole; phone: string; is_guest: number } | undefined;
+
+  const rawClaim = extractGuestClaimToken(req);
+  const claim = rawClaim ? verifyGuestClaimToken(rawClaim) : null;
+
   if (existing) {
-    res.status(409).json({ error: 'An account with this email already exists.' });
-    return;
+    const canClaimExistingGuest =
+      existing.is_guest === 1 &&
+      roleRaw === 'household' &&
+      ((claim && claim.guestUserId === existing.id) || (existing.phone && existing.phone === phone));
+
+    if (!canClaimExistingGuest) {
+      res.status(409).json({ error: 'An account with this email already exists.' });
+      return;
+    }
   }
 
   const passwordHash = bcrypt.hashSync(password, 10);
 
   const tx = db.transaction(() => {
-    const userId = Number(
-      db
-        .prepare(`INSERT INTO users (role, name, email, phone, password_hash, status) VALUES (?, ?, ?, ?, ?, 'active')`)
-        .run(roleRaw, name, email, phone, passwordHash).lastInsertRowid
-    );
+    let userId: number;
+    if (existing && existing.is_guest === 1 && roleRaw === 'household') {
+      userId = existing.id;
+      db.prepare(
+        `UPDATE users SET name = ?, phone = ?, password_hash = ?, is_guest = 0, updated_at = datetime('now') WHERE id = ?`
+      ).run(name, phone, passwordHash, userId);
+    } else {
+      userId = Number(
+        db
+          .prepare(`INSERT INTO users (role, name, email, phone, password_hash, status, is_guest) VALUES (?, ?, ?, ?, ?, 'active', 0)`)
+          .run(roleRaw, name, email, phone, passwordHash).lastInsertRowid
+      );
+    }
+
+    if (roleRaw === 'household' && claim && claim.guestUserId !== userId) {
+      migrateGuestRecordsToUser(claim.guestUserId, userId);
+    }
 
     if (roleRaw === 'household') {
       const pincode = String(req.body?.pincode || '560038').trim();
@@ -704,6 +796,7 @@ apiRouter.post('/auth/register', (req, res) => {
   const userId = tx();
   const token = signAuthToken({ userId, role: roleRaw, email });
   setAuthCookie(req, res, token);
+  clearGuestClaimCookie(req, res);
   const user = hydrateUser(userId);
   res.status(201).json({ token, user });
 });
@@ -737,13 +830,20 @@ function handleRolePortalLogin(req: express.Request, res: express.Response, port
     return;
   }
 
-  const row = db.prepare('SELECT id, role, email, password_hash, status FROM users WHERE email = ?').get(email) as
-    | { id: number; role: UserRole; email: string; password_hash: string; status: string }
+  const row = db.prepare('SELECT id, role, email, password_hash, status, is_guest FROM users WHERE email = ?').get(email) as
+    | { id: number; role: UserRole; email: string; password_hash: string; status: string; is_guest: number }
     | undefined;
 
   if (row && row.role === 'admin') {
     res.status(403).json({
       error: 'Administrator sign-in is disabled here. Please use the restricted Admin Portal.',
+    });
+    return;
+  }
+
+  if (row && row.is_guest === 1) {
+    res.status(401).json({
+      error: 'This email was used for a guest booking and has no password yet. Please Register to claim your bookings.',
     });
     return;
   }
@@ -765,6 +865,15 @@ function handleRolePortalLogin(req: express.Request, res: express.Response, port
   if (row.status === 'blocked') {
     res.status(403).json({ error: 'Your account has been suspended. Please contact support.' });
     return;
+  }
+
+  if (row.role === 'household') {
+    const rawClaim = extractGuestClaimToken(req);
+    const claim = rawClaim ? verifyGuestClaimToken(rawClaim) : null;
+    if (claim) {
+      db.transaction(() => migrateGuestRecordsToUser(claim.guestUserId, row.id))();
+      clearGuestClaimCookie(req, res);
+    }
   }
 
   const token = signAuthToken({ userId: row.id, role: row.role, email: row.email });
@@ -806,8 +915,8 @@ apiRouter.post('/auth/google-household', async (req, res) => {
     return;
   }
 
-  const existing = db.prepare('SELECT id, role, email, name, status FROM users WHERE email = ?').get(email) as
-    | { id: number; role: UserRole; email: string; name: string; status: string }
+  const existing = db.prepare('SELECT id, role, email, name, status, is_guest FROM users WHERE email = ?').get(email) as
+    | { id: number; role: UserRole; email: string; name: string; status: string; is_guest: number }
     | undefined;
 
   if (existing && existing.role !== 'household') {
@@ -824,31 +933,44 @@ apiRouter.post('/auth/google-household', async (req, res) => {
     return;
   }
 
-  let userId: number;
-  if (existing) {
-    userId = existing.id;
-    if (displayName && (!existing.name || existing.name.includes('@'))) {
-      db.prepare(`UPDATE users SET name = ?, updated_at = datetime('now') WHERE id = ?`).run(displayName, userId);
+  const rawClaim = extractGuestClaimToken(req);
+  const claim = rawClaim ? verifyGuestClaimToken(rawClaim) : null;
+
+  const userId = db.transaction(() => {
+    let uid: number;
+    if (existing) {
+      uid = existing.id;
+      if (existing.is_guest === 1) {
+        db.prepare(`UPDATE users SET is_guest = 0, updated_at = datetime('now') WHERE id = ?`).run(uid);
+      }
+      if (displayName && (!existing.name || existing.name.includes('@'))) {
+        db.prepare(`UPDATE users SET name = ?, updated_at = datetime('now') WHERE id = ?`).run(displayName, uid);
+      }
+    } else {
+      const safeName = displayName.length >= 2 ? displayName : email.split('@')[0];
+      uid = Number(
+        db
+          .prepare(`INSERT INTO users (role, name, email, phone, password_hash, status, is_guest) VALUES ('household', ?, ?, '', '', 'active', 0)`)
+          .run(safeName, email).lastInsertRowid
+      );
+      recordAudit({
+        actorId: uid,
+        actorEmail: email,
+        actorRole: 'household',
+        action: 'USER_GOOGLE_REGISTERED',
+        entityType: 'household',
+        entityId: uid,
+      });
     }
-  } else {
-    const safeName = displayName.length >= 2 ? displayName : email.split('@')[0];
-    userId = Number(
-      db
-        .prepare(`INSERT INTO users (role, name, email, phone, password_hash, status) VALUES ('household', ?, ?, '', '', 'active')`)
-        .run(safeName, email).lastInsertRowid
-    );
-    recordAudit({
-      actorId: userId,
-      actorEmail: email,
-      actorRole: 'household',
-      action: 'USER_GOOGLE_REGISTERED',
-      entityType: 'household',
-      entityId: userId,
-    });
-  }
+    if (claim) {
+      migrateGuestRecordsToUser(claim.guestUserId, uid);
+    }
+    return uid;
+  })();
 
   const token = signAuthToken({ userId, role: 'household', email });
   setAuthCookie(req, res, token);
+  clearGuestClaimCookie(req, res);
   res.json({ token, user: hydrateUser(userId) });
 });
 
@@ -1037,8 +1159,11 @@ apiRouter.get('/auth/me', (req, res) => {
     res.json({ user: null });
     return;
   }
+  const rowGuest = db.prepare('SELECT is_guest FROM users WHERE id = ?').get(decoded.userId) as
+    | { is_guest: number }
+    | undefined;
   const user = hydrateUser(decoded.userId);
-  if (!user || user.status === 'blocked') {
+  if (!user || user.status === 'blocked' || rowGuest?.is_guest === 1) {
     res.json({ user: null });
     return;
   }

@@ -50,6 +50,12 @@ async function startServer() {
   app.use(express.json({ limit: '10mb' }));
   app.use('/api', verifyOriginOnCookieMutation);
   app.use('/api', apiRouter);
+  app.use('/api', (err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    console.error('Unhandled API error:', err);
+    if (!res.headersSent) {
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  });
 
   const isProd = process.env.NODE_ENV === 'production';
   const distDir = path.resolve(process.cwd(), 'dist');

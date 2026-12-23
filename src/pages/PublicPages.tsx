@@ -22,6 +22,7 @@ import {
 } from '../shared/pricing.ts';
 import { CategoryBreakdownTable } from '../components/CategoryBreakdownTable.tsx';
 import { CategoryIcon, ImageWithFallback } from '../components/SharedUI.tsx';
+import { loadPickupDraft, savePickupDraft } from '../lib/draftStorage.ts';
 import type { Category } from '../shared/types.ts';
 
 const HERO_IMG = '/src/assets/images/hero_scrapease_logistics_1795230716512.jpg';
@@ -32,6 +33,8 @@ const SORTED_IMG = '/src/assets/images/household_sorting_items_1795230716725.jpg
 export function ValueCalculatorWidget({ categories }: { categories: Category[] }) {
   const { user, navigate } = useApp();
   const [weights, setWeights] = useState<Record<number, number>>(() => {
+    const saved = loadPickupDraft().weights;
+    if (saved && Object.keys(saved).length > 0) return saved;
     const init: Record<number, number> = {};
     categories.slice(0, 3).forEach((c, idx) => {
       init[c.id] = idx === 0 ? 12 : idx === 1 ? 5 : 3;
@@ -55,6 +58,7 @@ export function ValueCalculatorWidget({ categories }: { categories: Category[] }
   }, [categories, weights]);
 
   const handleBook = () => {
+    savePickupDraft({ weights });
     if (user?.role === 'household') {
       navigate('/dashboard/book');
     } else if (user) {
@@ -108,7 +112,11 @@ export function ValueCalculatorWidget({ categories }: { categories: Category[] }
                     aria-label={`${cat.name} weight in kg`}
                     onChange={(e) => {
                       const num = Math.max(0, Number(e.target.value) || 0);
-                      setWeights((prev) => ({ ...prev, [cat.id]: num }));
+                      setWeights((prev) => {
+                        const next = { ...prev, [cat.id]: num };
+                        savePickupDraft({ weights: next });
+                        return next;
+                      });
                     }}
                     className="w-full px-3 py-1.5 text-sm font-mono bg-white border border-slate-300 rounded-md focus:outline-none focus:border-emerald-700"
                   />

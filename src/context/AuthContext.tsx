@@ -183,7 +183,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     });
     setMemoryToken(data.token);
     setUser(data.user);
-    setNotifications([]);
+    try {
+      const notifData = await apiFetch<{ notifications: NotificationItem[] }>('/api/notifications');
+      setNotifications(notifData.notifications);
+    } catch {
+      setNotifications([]);
+    }
     return data.user;
   }, []);
 

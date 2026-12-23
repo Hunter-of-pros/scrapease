@@ -1,14 +1,35 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import jwt from 'jsonwebtoken';
 import type { Request, Response, NextFunction } from 'express';
 import { db } from './db.ts';
 import type { UserRole } from '../src/shared/types.ts';
 
-const JWT_SECRET = process.env.JWT_SECRET && process.env.JWT_SECRET.trim().length > 0
-  ? process.env.JWT_SECRET.trim()
-  : crypto.randomBytes(32).toString('hex');
+function resolveJwtSecret(): string {
+  if (process.env.JWT_SECRET && process.env.JWT_SECRET.trim().length > 0) {
+    return process.env.JWT_SECRET.trim();
+  }
+  const dataDir = path.resolve(process.cwd(), 'data');
+  const secretFile = path.join(dataDir, '.jwt_secret');
+  try {
+    if (fs.existsSync(secretFile)) {
+      const saved = fs.readFileSync(secretFile, 'utf8').trim();
+      if (saved.length >= 32) return saved;
+    }
+    fs.mkdirSync(dataDir, { recursive: true });
+    const generated = crypto.randomBytes(32).toString('hex');
+    fs.writeFileSync(secretFile, generated, { mode: 0o600 });
+    return generated;
+  } catch {
+    return crypto.randomBytes(32).toString('hex');
+  }
+}
+
+const JWT_SECRET = resolveJwtSecret();
 
 export const COOKIE_NAME = 'scrapease_session';
+export const GUEST_CLAIM_COOKIE = 'scrapease_guest_claim';
 
 export interface AuthTokenPayload {
   userId: number;
@@ -77,6 +98,60 @@ export function clearAuthCookie(req: Request, res: Response): void {
     parts.push('SameSite=Lax');
   }
   res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+export interface GuestClaimPayload {
+  guestUserId: number;
+  email: string;
+  purpose: 'guest_claim';
+}
+
+export function signGuestClaimToken(guestUserId: number, email: string): string {
+  return jwt.sign({ guestUserId, email, purpose: 'guest_claim' }, JWT_SECRET, { expiresIn: '7d' });
+}
+
+export function verifyGuestClaimToken(token: string): GuestClaimPayload | null {
+  try {
+    const decoded = jwt.verify(token, JWT_SECRET) as GuestClaimPayload;
+    if (decoded?.purpose !== 'guest_claim' || !Number.isFinite(decoded.guestUserId)) return null;
+    return decoded;
+  } catch {
+    return null;
+  }
+}
+
+export function setGuestClaimCookie(req: Request, res: Response, token: string): void {
+  const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
+  const parts = [
+    `${GUEST_CLAIM_COOKIE}=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    `Max-Age=${7 * 24 * 60 * 60}`,
+  ];
+  if (isHttps) {
+    parts.push('SameSite=None', 'Secure', 'Partitioned');
+  } else {
+    parts.push('SameSite=Lax');
+  }
+  res.append('Set-Cookie', parts.join('; '));
+}
+
+export function clearGuestClaimCookie(req: Request, res: Response): void {
+  const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
+  const parts = [`${GUEST_CLAIM_COOKIE}=`, 'Path=/', 'HttpOnly', 'Max-Age=0'];
+  if (isHttps) {
+    parts.push('SameSite=None', 'Secure', 'Partitioned');
+  } else {
+    parts.push('SameSite=Lax');
+  }
+  res.append('Set-Cookie', parts.join('; '));
+}
+
+export function extractGuestClaimToken(req: Request): string | null {
+  const bodyToken = typeof req.body?.guest_claim_token === 'string' ? req.body.guest_claim_token.trim() : '';
+  if (bodyToken) return bodyToken;
+  const cookies = parseCookieHeader(req.headers.cookie);
+  return cookies[GUEST_CLAIM_COOKIE] || null;
 }
 
 export function extractToken(req: Request): string | null {
